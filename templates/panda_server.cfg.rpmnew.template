@@ -91,6 +91,10 @@ dump_sql = False
 # dump in cursor
 cursor_dump = False
 
+# what the cursor logs to panda-WrappedCursor.log when it writes rows of tasks or jobs, with the place in the code:
+# all for all attributes, status for only the status, off for nothing. Defaults to all
+#row_write_log = status
+
 # read-only account for the async db_read requests (/v1/async_process/submit_db_read_request).
 # Without dbuser_reader those requests are refused. dbhost_reader defaults to dbhost
 #dbhost_reader = ADCR_PANDA

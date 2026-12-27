@@ -194,10 +194,23 @@ class BaseModule:
     def _commit(self) -> bool:
         try:
             self.conn.commit()
-            return True
         except Exception:
             self._log_stream.error("commit error")
+            self._tell_transaction_end("unknown")
             return False
+        self._tell_transaction_end("commit")
+        return True
+
+    # log how the transaction ended, if it wrote rows of tasks or jobs
+    def _tell_transaction_end(self, how: str) -> None:
+        try:
+            self.cur.tell_transaction_end(how)
+        except Exception as e:
+            # the transaction already ended, so that this must not be a failure of it. There is no cursor before the first connection
+            try:
+                self._log_stream.debug(f"failed to tell transaction end: {e}")
+            except Exception:
+                pass
 
     # rollback
     def _rollback(self, useOtherError: bool = False) -> bool:
@@ -207,8 +220,10 @@ class BaseModule:
         self._log_stream.debug("rollback")
         try:
             self.conn.rollback()
+            self._tell_transaction_end("rollback")
         except Exception:
             self._log_stream.error("rollback error")
+            self._tell_transaction_end("unknown")
             return_value = False
         # reconnect if needed
         try:

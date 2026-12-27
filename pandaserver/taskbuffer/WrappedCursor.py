@@ -3,8 +3,11 @@ WrappedCursor for a generic database connection proxy
 
 """
 
+import itertools
 import os
 import re
+import sys
+import time
 import warnings
 from typing import Any, Iterator
 
@@ -23,6 +26,67 @@ else:
     varNUMBER = int
 
 _logger = PandaLogger().getLogger("WrappedCursor")
+
+
+# tables with the rows of tasks and jobs. JOBSARCHIVED is for JOBSARCHIVED4 as well
+TASK_JOB_TABLES = ("JEDI_TASKS", "JOBSDEFINED4", "JOBSACTIVE4", "JOBSARCHIVED")
+
+# what to log when a row of a task or job is written. "all": all attributes, "status": only the status. Nothing with any other value
+ROW_WRITE_LOG = getattr(panda_config, "row_write_log", "all")
+
+# number of the transactions of this process which wrote rows of tasks or jobs
+_transaction_numbers = itertools.count(1)
+
+
+def writes_task_or_job(sql: str) -> bool:
+    """
+    Check if a statement may write rows of tasks or jobs. It may say yes for a few others. It takes UPDATE, INSERT, and DELETE
+    with the table before the first WHERE, as all such statements have it, but would miss a MERGE.
+
+    Args:
+        sql (str): The statement as given to the cursor.
+
+    Returns:
+        bool: True if the statement may write them, and what it writes is to be logged.
+    """
+    if ROW_WRITE_LOG not in ("all", "status"):
+        return False
+    head = " ".join(sql.upper().split()).split(" WHERE ")[0]
+    return (
+        ("UPDATE " in head or "INSERT " in head or "DELETE " in head)
+        and any(table in head for table in TASK_JOB_TABLES)
+        # a deletion tells from which table a row was moved
+        and (ROW_WRITE_LOG != "status" or "STATUS" in head or "DELETE " in head)
+    )
+
+
+def get_values_to_log(sql: str, var_dict: dict[str, Any]) -> dict[str, Any]:
+    """
+    Get the bind variables of a statement to be logged, as they are after the execution.
+
+    Args:
+        sql (str): The statement as given to the cursor.
+        var_dict (dict): The bind variables of the statement.
+
+    Returns:
+        dict: The names and values of those variables. A variable to receive an ID from the database is given by the ID.
+        None is left out for a new row, where it is for most columns, but not for an update, where it clears the column.
+    """
+    ret = {}
+    for key, val in var_dict.items():
+        if ROW_WRITE_LOG == "status" and not ("TASKID" in key.upper() or "PANDAID" in key.upper() or "STATUS" in key.upper()):
+            continue
+        if hasattr(val, "getvalue"):
+            val = val.getvalue()
+            # the driver gives a list with one value per row
+            if isinstance(val, list) and len(val) == 1:
+                val = val[0]
+            if isinstance(val, float):
+                val = int(val)
+        if val is None and "INSERT " in sql.upper():
+            continue
+        ret[key] = val
+    return ret
 
 
 # extract table names from sql query
@@ -195,6 +259,8 @@ class WrappedCursor(object):
             self.dump = True
         else:
             self.dump = False
+        # name of the transaction which wrote rows of tasks or jobs. None if it wrote none. The time is in it as process IDs are used again
+        self.transaction_in_log: str | None = None
         # SQL conversion map
         self.sql_conv_map: dict[str, str] = {}
         # executemany
@@ -260,6 +326,7 @@ class WrappedCursor(object):
         if cur is None:
             cur = self.cur
         ret = None
+        given_sql = sql
         # schema names
         sql = self.change_schema(sql)
         # remove `
@@ -360,6 +427,7 @@ class WrappedCursor(object):
             ret = cur.execute(sql, newVarDict)
             if returningInto is not None:
                 ret = self._returningIntoMySQLpost(returningInto, varDict, cur)
+        self.tell_row_write(given_sql, [varDict], cur)
         return ret
 
     def _returningIntoOracle(self, returningInputData: list[dict[str, str]] | None, varDict: dict[str, Any], cur: Any, dryRun: bool = False) -> str:
@@ -471,12 +539,65 @@ class WrappedCursor(object):
             # only by passing None without one. The old spelling carried the None into re.sub()
             # below and raised there, naming neither this method nor the missing statement
             raise ValueError("executemany() needs a statement, either as its argument or from prepare()")
+        given_sql = sql
         sql = self.change_schema(sql)
         if self.backend == "postgres":
             sql, vars_list = convert_query_in_printf_format(sql, params, self.sql_conv_map)
             self.alt_executemany(self.cur, sql, vars_list)
         else:
             self.cur.executemany(sql, params)
+        self.tell_row_write(given_sql, params, self.cur)
+
+    def tell_row_write(self, sql: str, params: list[dict[str, Any]], cur: Any) -> None:
+        """
+        Log which statement wrote a row of a task or job, since it is written by many methods. This must be called
+        directly by execute and executemany, as the caller of the cursor is found by the number of frames in between.
+
+        Args:
+            sql (str): The statement as given to the cursor.
+            params (list): The sets of bind variables.
+            cur (Any): The cursor which executed the statement.
+        """
+        try:
+            if not writes_task_or_job(sql):
+                return
+            # where the statement was executed, and where that method was called. The former is SQLDumper if it is used
+            by = sys._getframe(2)
+            via = sys._getframe(3)
+            by_place = f"{by.f_code.co_name}:{os.path.basename(by.f_code.co_filename)}:{by.f_lineno}"
+            via_place = f"{via.f_code.co_name}:{os.path.basename(via.f_code.co_filename)}:{via.f_lineno}"
+            if self.transaction_in_log is None:
+                self.transaction_in_log = f"{os.getpid()}-{next(_transaction_numbers)}-{int(time.time())}"
+            for var_dict in params:
+                values = get_values_to_log(sql, var_dict)
+                # nRow is the total of all sets for executemany, but not with PostgreSQL, where execute_batch does not give the total.
+                # left is the number of variables left out
+                _logger.debug(
+                    f"row write tran={self.transaction_in_log} by={by_place} via={via_place} nRow={cur.rowcount} left={len(var_dict) - len(values)} {values}"
+                )
+        except Exception as e:
+            # the statement was executed, so that the caller must not see this as its failure, even if this cannot be logged either
+            try:
+                _logger.error(f"failed to tell row write: {e}")
+            except Exception:
+                pass
+
+    def tell_transaction_end(self, how: str) -> None:
+        """
+        Log how the transaction ended if it wrote rows of tasks or jobs. This must be called whenever a transaction ends.
+
+        Args:
+            how (str): commit, rollback, or unknown if the database gave an error.
+        """
+        try:
+            # forgotten first, so that the next transaction never takes this name even if the logging fails
+            name = self.transaction_in_log
+            self.transaction_in_log = None
+            if name is not None:
+                _logger.debug(f"row write end tran={name} how={how}")
+        except Exception as e:
+            # the transaction already ended, so that the caller must not see this as its failure
+            _logger.error(f"failed to tell transaction end: {e}")
 
     # get_description
     @property
