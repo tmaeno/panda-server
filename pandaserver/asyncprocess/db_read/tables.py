@@ -8,7 +8,10 @@ the database, leaving out users (it holds DNs and mail addresses); filesTable_AR
 CONFIG were added for the coverage they bring, and jobs_StatusLog and TASKS_STATUSLOG
 after them. TASKS_COMMANDLOG came with GET /v1/task/get_command_history, for the commands
 that change a task without a status change; it holds the requester as the compact user
-name, as JEDI_Tasks does, not the DN. Secrets and proxykey are never to be listed.
+name, as JEDI_Tasks does, not the DN. worker_node and cpu_benchmarks came for the core power
+that getScoutJobData_JEDI takes for cpuTime before the one of schedconfig, and
+CARBON_REGION_EMISSIONS for the gCO2 of a job; the last keeps its rows for 10 days.
+Secrets and proxykey are never to be listed.
 
 GET /v1/job/get_status_history and GET /v1/task/get_status_history read the status logs
 too. The first widens its window by STATUS_HISTORY_CLOCK_SLACK (api/v1/job_api.py) and to
@@ -60,6 +63,9 @@ _TABLES = (
     AllowedTable("jobs_StatusLog", "schemaPANDA"),
     AllowedTable("TASKS_STATUSLOG", "schemaJEDI"),
     AllowedTable("TASKS_COMMANDLOG", "schemaJEDI"),
+    AllowedTable("worker_node", "schemaPANDA"),
+    AllowedTable("cpu_benchmarks", "schemaPANDA"),
+    AllowedTable("CARBON_REGION_EMISSIONS", "schemaPANDA"),
 )
 
 ALLOWED_TABLES: dict[str, AllowedTable] = {table.name.lower(): table for table in _TABLES}
