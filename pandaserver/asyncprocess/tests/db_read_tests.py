@@ -134,6 +134,7 @@ class TestParseQuery(unittest.TestCase):
         self.assertRejected("unknown_table", {"tables": ["proxykey"]})
         self.assertEqual([table.name for table in parse({"tables": ["jobs_statuslog"]}).tables], ["jobs_StatusLog"])
         self.assertEqual([table.name for table in parse({"tables": ["tasks_statuslog"]}).tables], ["TASKS_STATUSLOG"])
+        self.assertEqual([(table.name, table.schema_attribute) for table in parse({"tables": ["prodsys_comm"]}).tables], [("PRODSYS_COMM", "schemaDEFT")])
         self.assertRejected("bad_shape", {"tables": []})
         self.assertRejected("bad_shape", {"tables": ["jobsActive4", "JOBSACTIVE4"]})
         self.assertRejected("bad_shape", {"tables": ["jobsActive4"], "colums": ["pandaid"]})

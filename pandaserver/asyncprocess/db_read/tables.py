@@ -11,6 +11,10 @@ that change a task without a status change; it holds the requester as the compac
 name, as JEDI_Tasks does, not the DN. worker_node and cpu_benchmarks came for the core power
 that getScoutJobData_JEDI takes for cpuTime before the one of schedconfig, and
 CARBON_REGION_EMISSIONS for the gCO2 of a job; the last keeps its rows for 10 days.
+PRODSYS_COMM holds the last command registered for JEDI for a task, at most one row a task,
+which tells why the task does or does not move on. The row stays once JEDI has looked at it:
+COMM_CMD is the bare command until then, and "<command>ing" or "<command> failed" after it.
+The comment panda writes there has the compact user name too.
 Secrets and proxykey are never to be listed.
 
 GET /v1/job/get_status_history and GET /v1/task/get_status_history read the status logs
@@ -66,6 +70,7 @@ _TABLES = (
     AllowedTable("worker_node", "schemaPANDA"),
     AllowedTable("cpu_benchmarks", "schemaPANDA"),
     AllowedTable("CARBON_REGION_EMISSIONS", "schemaPANDA"),
+    AllowedTable("PRODSYS_COMM", "schemaDEFT"),
 )
 
 ALLOWED_TABLES: dict[str, AllowedTable] = {table.name.lower(): table for table in _TABLES}
